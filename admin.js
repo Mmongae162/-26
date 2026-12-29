@@ -1,72 +1,130 @@
-const $=getEl;
-const header=['학번','학년','반','번호','이름','난이도','풀이 수','정답 수','총 문항','결과','시작 시각 (한국)','완료 시각 (한국)'];
-let c,entries={},requests={},devices={},filtered=[],online=false,live=false;
-function text(id,v){$(id).textContent=v}
-function renderDevices(){
- const ids=[...new Set([...Object.keys(devices),...Object.keys(requests)])];
- const active=Object.keys(devices).length;
- text("deviceSummary","노트북 연결 · 승인 "+active+"대 / 12대 · 대기 "+(ids.length-active)+"대");
- const list=$("devices");list.replaceChildren();
- for(const uid of ids.sort((a,b)=>Number(!!devices[a])-Number(!!devices[b]))){
-  const cur=devices[uid],k=cur||requests[uid].level;
-  const row=document.createElement("div"),code=document.createElement("code"),btn=document.createElement("button");
-  row.className="device";code.textContent=uid.slice(-9);
-  row.append(levels[k]+" · ",code,cur?"승인됨":"대기 중",btn);
-  btn.textContent=cur?"연결 해제":"승인";btn.className=cur?"secondary":"primary";
-  btn.onclick=async()=>{
-   if(!online)return alert("서버에 연결된 뒤 시도하세요.");
-   if(!cur&&Object.values(devices).filter(x=>x===k).length>=4)return alert("이미 이 난이도에 4대가 연결됐어요.");
-   if(!confirm(levels[k]+" · "+code.textContent+" "+btn.textContent+"할까요?"))return;
-   btn.disabled=true;
-   try{await c.D.update(c.ref(""),{["devices/"+uid]:cur?null:k,["requests/"+uid]:null})}catch{alert("승인 정보를 저장하지 못했어요.");btn.disabled=false}
-  };list.append(row);
+"use strict";
+const $=id=>document.getElementById(id),B=Booth,book=B.ledger();
+const salt=B.uuid(),room=B.makeCode();
+const approved=new Map(),pending=new Map();
+let localBus,host,manual,ended=false,started=false;
+function say(t){$("status").textContent=t}
+function show(el,yes){$(el).classList.toggle("hidden",!yes)}
+function number(n){return String(n).padStart(2,"0")}
+function refresh(){
+ const list=$("requests");list.replaceChildren();
+ show("queue",pending.size>0);
+ for(const [w,p] of pending){
+  const item=document.createElement("div");item.className="device";
+  const ok=document.createElement("button"),no=document.createElement("button");
+  ok.className="primary";ok.textContent="승인";no.className="secondary";no.textContent="거절";
+  item.append(B.seatLabel(p.seat)+" · "+levels[B.levelOf(p.seat)]+"　확인 번호 "+p.pin,ok,no);list.append(item);
+  no.onclick=()=>deny(w,"rejected");
+  ok.onclick=()=>{
+   if(!pending.has(w))return;
+   const old=approved.get(p.seat);
+   if(old&&old.device!==p.device){deny(w,"taken");return}
+   authorize(w,p)
+  }
+ }
+ let count=0;
+ for(let i=1;i<=12;i++){
+  const rec=approved.get(i),cell=$("seat"+i),state=book.state(i);
+  const live=!!rec?.w;
+  if(live)count++;
+  cell.classList.toggle("online",live);
+  cell.querySelector("small").textContent=!rec?"연결 대기":!live?"연결 끊김":state.active?"풀이 중":"연결됨";
+  cell.querySelector("strong").textContent=state.score===undefined?"—":state.score+" / 10";
+  cell.querySelector("button").classList.toggle("hidden",!rec)
+ }
+ $("online").textContent=count+" / 12대 연결";
+ $("total").textContent=book.scores.length+"명 완료";
+ $("history").replaceChildren();
+ if(!book.scores.length)$("history").textContent="제출이 끝나면 점수가 여기에 표시돼요.";
+ for(const row of book.scores.slice().reverse()){
+  const tr=document.createElement("div"),score=document.createElement("b");
+  tr.className="scoreline";score.textContent=row.score+" / 10";tr.append(B.seatLabel(row.seat)+"  ·  "+levels[B.levelOf(row.seat)],score);$("history").append(tr)
  }
 }
-function line(data,tag="td"){
- const tr=document.createElement("tr");
- data.forEach(v=>{const td=document.createElement(tag);td.textContent=v;if(v==="성공")td.className="good";if(v==="실패")td.className="bad";tr.append(td)});return tr
+function disconnect(w){
+ if(!w||w.dead)return;
+ w.dead=true;pending.delete(w);
+ if(approved.get(w.seat)?.w===w)approved.get(w.seat).w=null;
+ refresh()
 }
-function reportRows(records){
- return Object.entries(records).map(([id,row])=>{
-  const count=Object.keys(row.answers||{}).length,score=scoreOf(row);
-  return [id,...splitID(id),row.name,levels[row.level],count,score,10,count===10?(score>=7?"성공":"실패"):"진행 중",ktime(row.started),ktime(row.answers?.[9]?.at)]
- }).sort((a,b)=>b[10].localeCompare(a[10])||a[0].localeCompare(b[0]))
+function deny(w,why){w.send({type:why});disconnect(w);setTimeout(()=>w.close(),400)}
+function authorize(w,p){
+ pending.delete(w);const old=approved.get(p.seat);
+ if(old?.w&&old.w!==w){old.w.close();disconnect(old.w)}
+ w.seat=p.seat;approved.set(p.seat,{w,device:p.device});
+ w.send({type:"welcome",salt,active:book.state(p.seat).active||null});refresh()
 }
-function render(){
- const rows=reportRows(entries);
- text("total",rows.length);text("done",rows.filter(r=>r[6]===10).length);text("passes",rows.filter(r=>r[9]==="성공").length);
- const term=$("find").value.trim().toLowerCase(),l=levels[$("levelFilter").value],state=$("stateFilter").value;
- filtered=rows.filter(r=>(!l||r[5]===l)&&(!state||r[9]===state)&&(r[0].includes(term)||r[4].toLowerCase().includes(term)));
- text("count","현재 "+filtered.length+"명 / 전체 "+rows.length+"명");
- $("columns").replaceChildren(line(header,"th"));$("rows").replaceChildren(...filtered.map(r=>line(r)));
- $("download").disabled=!filtered.length||!online||!live;
+function accept(w){
+ w.last=Date.now();w.closed=()=>disconnect(w);
+ w.receive=m=>{
+  if(ended||w.dead||!m||typeof m!=="object")return;
+  w.last=Date.now();
+  if(m.type==="beat"){w.send({type:"alive"});return}
+  if(!w.seat){
+   if(m.type!=="hello"||pending.has(w)||!B.levelOf(m.seat)||B.levelOf(m.seat)!==m.level||
+      typeof m.device!=="string"||!/^[a-f0-9-]{36}$/.test(m.device)||typeof m.pin!=="string"||!/^[A-Z2-9]{5}$/.test(m.pin))return;
+   const prev=approved.get(m.seat);
+   if(prev){if(prev.device===m.device)authorize(w,m);else deny(w,"taken");return}
+   if(pending.size>=24){deny(w,"rejected");return}
+   pending.set(w,{pin:m.pin,device:m.device,seat:m.seat});w.send({type:"wait"});refresh();return
+  }
+  if(approved.get(w.seat)?.w!==w)return;
+  if(m.type==="register"){
+   const result=book.claim(w.seat,m.run,m.id,m.name);
+   w.send({type:"registration",run:m.run,result});refresh()
+  }
+  if(m.type==="finish"){
+   const ok=book.finish(w.seat,m.run,m.score);
+   w.send({type:"receipt",run:m.run,ok});refresh()
+  }
+ }
 }
-function signOut(){if(c)c.A.signOut(c.auth).finally(()=>location.replace("admin.html"))}
-function banner(){text("status",online&&live?"● 실시간 연결됨":"연결 확인 중 · 표시된 기록이 최신이 아닐 수 있습니다");render()}
-async function login(e){
- e.preventDefault();text("loginError","");$("signIn").disabled=true;
- try{
-  c=await fbReady;
-  if(!c)throw Error();
-  await c.A.setPersistence(c.auth,c.A.inMemoryPersistence);
-  await c.A.signInWithEmailAndPassword(c.auth,$("mail").value.trim(),$("pw").value);
-  await c.D.get(c.ref("devices"));
-  $("login").classList.add("hidden");$("dashboard").classList.remove("hidden");
-  bindOnline(c,v=>{online=v;banner()});
-  for(const p of ["devices","requests","entries"])c.D.onValue(c.ref(p),s=>{
-   const x=s.val()||{};
-   if(p==="entries"){entries=x;live=true;text("stamp","최근 갱신 "+ktime(Date.now()));banner()}
-   else{if(p==="devices")devices=x;else requests=x;renderDevices()}
-  },signOut);
- }catch{if(c)await c.A.signOut(c.auth).catch(()=>{});text("loginError","로그인과 관리자 권한, 인터넷 연결을 확인하세요.")}
- finally{$("pw").value="";$("signIn").disabled=false}
+function release(i){
+ const record=approved.get(i);if(!record)return;
+ if(!confirm(B.seatLabel(i)+" 연결을 해제할까요? 진행 중인 도전은 종료되며 기존 중복 제한은 유지돼요."))return;
+ approved.delete(i);book.abandon(i);if(record.w)deny(record.w,"released");refresh()
 }
-$("login").onsubmit=login;$("logout").onclick=signOut;
-$("find").oninput=$("levelFilter").onchange=$("stateFilter").onchange=render;
-$("download").onclick=()=>{
- if(!online||!live||!filtered.length)return;
- const a=document.createElement("a");a.download="부원제_과학퀴즈_"+ktime(Date.now()).slice(0,10)+".xlsx";
- a.href=URL.createObjectURL(workbook([header,...filtered]));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+for(let i=1;i<=12;i++){
+ const cell=document.createElement('article');cell.className="seat";cell.id="seat"+i;
+ const label=document.createElement('span'),action=document.createElement('button');
+ label.textContent=number(i)+" · "+levels[B.levelOf(i)];
+ action.className="secondary hidden";action.textContent="해제";action.onclick=()=>release(i);
+ cell.append(label,document.createElement("strong"),document.createElement('small'),action);$("seats").append(cell)
+}
+function note(state){
+ if(ended)return;
+ say(state==="ready"?"간편 연결 준비 완료":state==="taken"?"코드가 사용 중이에요. 새 방을 만들어 주세요.":"간편 연결 대기 중 · 아래 직접 연결도 가능해요.")
+}
+async function quick(){
+ if(host)host.destroy();
+ say("연결 서비스 확인 중…");
+ try{host=await B.peer(room,true,accept,note)}catch{note("failed")}
+}
+$("start").onclick=()=>{
+ if(started)return;started=true;show("setup",false);show("board",true);
+ $("room").textContent=room.slice(0,4)+" "+room.slice(4);
+ localBus=B.local(room,true,accept);refresh();
+ if($("quick").checked)quick();else say("직접 연결 전용 · 같은 브라우저에서는 코드로 연결 가능")
 };
-if(!configured){text("loginError","행사 서버 설정 전입니다. 연결 설정을 먼저 완료해 주세요.");$("signIn").disabled=true}
+$("offer").onclick=async()=>{
+ $("offer").disabled=true;
+ try{
+  manual=B.manual(true,accept,note);$("reply").value="";$("offerText").value=await manual.make();
+  $("manualMsg").textContent="초대문을 좌석에 전달하고, 그 자리에서 만든 응답문을 여기에 붙여 넣으세요."
+ }catch{$("manualMsg").textContent="브라우저의 WebRTC 지원 여부를 확인해 주세요."}finally{$("offer").disabled=false}
+};
+$("apply").onclick=async()=>{
+ try{await manual.apply($("reply").value);$("manualMsg").textContent="연결 요청을 기다리고 있어요. 두 화면의 확인 번호를 비교하세요."}
+ catch{$("manualMsg").textContent="같은 초대문에서 생성한 응답문인지 확인하세요."}
+};
+$("end").onclick=()=>{
+ if(!confirm("모든 연결을 종료하고 중복 확인 값과 점수를 지울까요? 복원할 수 없어요."))return;
+ ended=true;for(const r of approved.values())r.w?.send({type:"released"});
+ setTimeout(()=>location.reload(),300)
+};
+window.addEventListener("beforeunload",e=>{if(started&&!ended&&(approved.size||book.hasEntries())){e.preventDefault();e.returnValue=""}});
+setInterval(()=>{
+ const wires=[...pending.keys(),...Array.from(approved.values(),r=>r.w).filter(Boolean)];
+ for(const w of wires)if(Date.now()-w.last>105000){disconnect(w);w.close()}
+},10000);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});

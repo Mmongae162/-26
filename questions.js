@@ -400,8 +400,5 @@ function normalizeAnswer(value,caseSensitive=false){const clean=String(value).no
 function correct(q,ans){if(ans===null||String(ans).trim()==="")return false;if(q.t==="주관식"){const normalized=normalizeAnswer(ans,q.caseSensitive);if(!normalized)return false;return [q.a,...(q.accept||[])].some(a=>normalizeAnswer(a,q.caseSensitive)===normalized)}return ans===q.a}
 function answerText(q,a){if(a===null||String(a).trim()==="")return "미응답";return q.t==="객관식"? (a+1)+". "+q.o[a]:String(a)}
 
-function scoreOf(row){
- return Object.entries(row.answers||{}).filter(([i,move])=>correct(questionBanks[row.level][i],move.value)).length;
-}
 function splitID(s){return [+s[0],+s.slice(1,3),+s.slice(3)]}
 function validID(s){return /^[1-3](0[1-9]|[1-9][0-9])(0[1-9]|[1-9][0-9])$/.test(s)}
